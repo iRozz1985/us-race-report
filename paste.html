@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Equibase card reader</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f3f5;color:#222;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-size:14px}
+header{background:#4ec3ff;color:#fff;padding:18px 24px}
+header h1{margin:0;font-size:26px}
+header p{margin:4px 0 0;font-size:14px}
+header a{color:#fff;font-weight:600}
+main{max-width:1100px;margin:0 auto;padding:16px}
+.pills{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 16px}
+.pill{background:#fff;border-radius:20px;padding:6px 14px;box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.pill b{font-size:16px;margin-right:4px}
+.card{background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.12);padding:14px 16px;margin:0 0 16px}
+.card h2{margin:0 0 10px;font-size:17px}
+.note{background:#fff8e1;border-left:4px solid #f5b400}
+.bad{background:#fdecea;border-left:4px solid #d93025}
+textarea{width:100%;height:220px;font-family:Consolas,Menlo,monospace;font-size:12px;padding:8px;border:1px solid #ccc;border-radius:6px;resize:vertical}
+button{background:#4ec3ff;color:#fff;border:0;border-radius:6px;padding:8px 18px;font-size:14px;font-weight:600;cursor:pointer;margin:8px 8px 0 0}
+button.grey{background:#8a9099}
+table{width:100%;border-collapse:collapse;table-layout:fixed;background:#fff}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #eee;vertical-align:top;overflow-wrap:anywhere}
+th{background:#fafafa;font-size:12px;text-transform:uppercase;color:#555}
+.tag{display:inline-block;border-radius:4px;padding:1px 8px;font-size:12px;font-weight:600;background:#ddd}
+.tag.turf{background:#c8f0cf;color:#14602a}
+.tag.dirt{background:#f1dcc4;color:#6b4216}
+.tag.qh{background:#e3d4fa;color:#4b2a85}
+ul.quick{margin:0;padding-left:18px}
+.small{color:#666;font-size:12px}
+footer{max-width:1100px;margin:0 auto;padding:0 16px 24px;color:#666;font-size:12px}
+</style>
+</head>
+<body>
+<header><h1>Equibase card reader</h1><p>Paste a card, get surface, quarter horse, coupled entries and also-eligibles &middot; <a href="index.html">Back to US Race Report</a></p></header>
+<main>
+<div class="card note"><b>Runs in your browser only.</b> The text you paste is read on this page. Nothing is uploaded or sent anywhere.</div>
+<div class="card">
+<h2>1. Paste the card</h2>
+<p class="small">On the Equibase card page press Ctrl+A, then Ctrl+C. Click in the box below, press Ctrl+V, then click Read card.</p>
+<textarea id="src" placeholder="Paste the Equibase card text here" spellcheck="false"></textarea>
+<button id="go" type="button">Read card</button><button id="clear" type="button" class="grey">Clear</button>
+</div>
+<div id="out"></div>
+</main>
+<footer>Quarter horse = &ldquo;(Quarter Horse)&rdquo; on the card, or distance under 4 furlongs (880 yards). Coupled: read from the card&rsquo;s own &ldquo;Coupled Entries&rdquo; line, and from letter-suffixed program numbers (1 and 1A); two runners with the same program number are also flagged. Checked on a real Oaklawn Park card. Rarer formats (for example a mutuel field &ldquo;1X&rdquo;) have not been seen. A dash means none found.</footer>
+<script>
+// BEGIN PARSER (self-contained, no DOM access)
+var EQ = (function () {
+  var NUM = {zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,
+    thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20,thirty:30,
+    forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90};
+  var FRAC = {half:2,halves:2,third:3,thirds:3,quarter:4,quarters:4,fourth:4,fourths:4,eighth:8,eighths:8,
+    sixteenth:16,sixteenths:16};
+  var UNIT = {mile:1760,miles:1760,furlong:220,furlongs:220,yard:1,yards:1};
+  var MONTHS = ['january','february','march','april','may','june','july','august','september','october','november','december'];
+  var QH_YARDS = 880;
+
+  // "Four And One Half Furlongs" -> 990. Returns null if any word is not understood.
+  function wordsToYards(s) {
+    var toks = String(s).toLowerCase().replace(/[.,]/g, ' ').split(/[\s-]+/).filter(Boolean);
+    var cur = 0, hasCur = false, pending = 0, total = 0, unit = false, i, t;
+    for (i = 0; i < toks.length; i++) {
+      t = toks[i];
+      if (t === 'and') { pending += cur; cur = 0; hasCur = false; }
+      else if (Object.prototype.hasOwnProperty.call(NUM, t)) { cur += NUM[t]; hasCur = true; }
+      else if (t === 'hundred') { cur = (hasCur ? cur : 1) * 100; hasCur = true; }
+      else if (Object.prototype.hasOwnProperty.call(FRAC, t)) { pending += (hasCur ? cur : 1) / FRAC[t]; cur = 0; hasCur = false; }
+      else if (Object.prototype.hasOwnProperty.call(UNIT, t)) {
+        pending += cur; total += pending * UNIT[t]; pending = 0; cur = 0; hasCur = false; unit = true;
+      } else { return null; }
+    }
+    if (!unit || cur || pending) { return null; }
+    return Math.round(total);
+  }
+
+  function titleCase(s) {
+    return s.toLowerCase().replace(/(^|[\s(\/-])([a-z])/g, function (m, a, b) { return a + b.toUpperCase(); });
+  }
+
+  function isoDate(line) {
+    var m = /^([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})$/.exec(line), mi;
+    if (!m) { return null; }
+    mi = MONTHS.indexOf(m[1].toLowerCase());
+    if (mi < 0) { return null; }
+    return m[3] + '-' + (mi < 9 ? '0' : '') + (mi + 1) + '-' + (m[2].length < 2 ? '0' : '') + m[2];
+  }
+
+  function cleanType(line, track) {
+    var t = line;
+    if (track && t.toLowerCase().indexOf(track.toLowerCase()) === 0) { t = t.slice(track.length); }
+    t = t.replace(/\(\s*quarter horse\s*\)/i, ' ').replace(/\s*\bRating:.*$/i, ' ')
+         .replace(/\$[\d,]+(?:\.\d+)?(?:\s*[\u2013\u2014-]\s*\$[\d,]+(?:\.\d+)?)?/g, ' ')
+         .replace(/\s+/g, ' ').replace(/^[\s\u2013\u2014-]+|[\s\u2013\u2014-]+$/g, '');
+    return titleCase(t);
+  }
+
+  function surfaceFrom(win) {
+    var m = /\(([^()]*?(?:turf|all[ -]?weather|synthetic|tapeta|polytrack|dirt)[^()]*?)\)/i.exec(win);
+    var s;
+    if (!m) { return 'Dirt'; }
+    s = m[1].trim();
+    if (/^turf$/i.test(s)) { return 'Turf'; }
+    if (/^dirt$/i.test(s)) { return 'Dirt'; }
+    return titleCase(s);
+  }
+
+  // Distance sentence is the first of the first three sentences after the purse that parses.
+  function findDistance(rest) {
+    var pos = 0, first = null, k, m, sent, y;
+    for (k = 0; k < 3; k++) {
+      m = /^\s*([^.]+)\./.exec(rest.slice(pos));
+      if (!m) { break; }
+      sent = m[1].trim();
+      if (first === null) { first = sent; }
+      y = wordsToYards(sent);
+      pos += m[0].length;
+      if (y !== null) { return {text: sent, yards: y, end: pos}; }
+    }
+    return {text: first, yards: null, end: 0};
+  }
+
+  function parseRunners(lines) {
+    var runners = [], i = 0, ae = false, l, m, h;
+    while (i < lines.length) {
+      l = lines[i];
+      if (/^Owners?:/i.test(l)) { break; }
+      if (/^Also Eligibles?\s*:?$/i.test(l)) { ae = true; i++; continue; }
+      if (/^\d+[A-Z]?$/.test(l) && i + 2 < lines.length && /^\d+$/.test(lines[i + 1])) {
+        h = /^(.+?)\s*\(([A-Za-z]{2,4})\)\s*$/.exec(lines[i + 2]);
+        if (h) {
+          runners.push({prog: l, post: lines[i + 1], name: h[1].trim(), ae: ae});
+          i += 3;
+          continue;
+        }
+      }
+      i++;
+    }
+    return runners;
+  }
+
+  // Coupled entries. Primary source: the card's own line, e.g.
+  // "A - Coupled Entries - 1 - Astro Beau, 1A - Princeton" (confirmed on a real Oaklawn card).
+  // Cross-check: runners whose program numbers share a number (1, 1A) or two runners with the same
+  // program number. Post positions are not used (they differ from program numbers on real cards).
+  function coupledFromLines(seg) {
+    var out = [], i, l, m, parts;
+    for (i = 0; i < seg.length; i++) {
+      l = seg[i];
+      if (/^Owners?:/i.test(l)) { break; }
+      m = /^[A-Z]{1,2}\s*-\s*Coupled Entr(?:y|ies)\s*-\s*(.+)$/i.exec(l);
+      if (!m) { continue; }
+      parts = m[1].split(/\s*,\s*(?=\d+[A-Z]?\s*-\s)/).map(function (p) {
+        var q = /^(\d+[A-Z]?)\s*-\s*(.+)$/.exec(p.trim());
+        return q ? {prog: q[1], name: q[2].trim()} : null;
+      }).filter(Boolean);
+      if (parts.length > 1) { out.push(parts); }
+    }
+    return out;
+  }
+
+  function findCoupled(main, seg) {
+    var groups = coupledFromLines(seg), byBase = {}, seen = {}, covered = {};
+    groups.forEach(function (g) {
+      g.forEach(function (p) { covered[p.prog] = true; });
+      seen[g.map(function (p) { return p.prog; }).join('/')] = true;
+    });
+    main.forEach(function (r) {
+      var base = r.prog.replace(/[A-Z]$/, '');
+      (byBase[base] = byBase[base] || []).push(r);
+    });
+    Object.keys(byBase).forEach(function (k) {
+      var rs = byBase[k], suffixed = rs.some(function (r) { return /[A-Z]$/.test(r.prog); });
+      if (rs.length < 2 && !suffixed) { return; }
+      if (rs.every(function (r) { return covered[r.prog]; })) { return; }
+      groups.push(rs.map(function (r) { return {prog: r.prog, name: r.name}; }));
+    });
+    return groups.map(function (g) {
+      return g.map(function (p) { return p.prog + ' ' + p.name; }).join(' / ');
+    });
+  }
+
+  function titleOf(seg) {
+    var pi = -1, i;
+    for (i = 0; i < seg.length; i++) { if (/^Purse\b/i.test(seg[i])) { pi = i; break; } }
+    for (i = pi - 1; i >= 0; i--) { if (seg[i]) { return seg[i]; } }
+    return '';
+  }
+
+  // No header in the paste: take the words every race title starts with (before the race type).
+  function trackFromTitles(titles) {
+    var words, pre = null, k, w;
+    titles = titles.filter(Boolean);
+    if (titles.length < 2) { return ''; }
+    titles.forEach(function (t) {
+      words = t.split(/\s+/);
+      if (pre === null) { pre = words; return; }
+      for (k = 0; k < pre.length && k < words.length && pre[k] === words[k]; k++) {}
+      pre = pre.slice(0, k);
+    });
+    k = 0;
+    while (k < pre.length) {
+      w = pre[k];
+      if (!/^[A-Z][A-Za-z.'&-]*$/.test(w) || (w.length > 1 && w === w.toUpperCase())) { break; }
+      k++;
+    }
+    return pre.slice(0, k).join(' ');
+  }
+
+  function parseRace(num, post, seg, track) {
+    var pi = -1, i, typeLine = '', rest, d, win, cut, runners, main, aes, m, race, warnings = [];
+    for (i = 0; i < seg.length; i++) { if (/^Purse\b/i.test(seg[i])) { pi = i; break; } }
+    if (pi < 0) { return {error: 'no "Purse" line found'}; }
+    typeLine = titleOf(seg);
+    m = /^Purse\s+\$?[\d,]+(?:\.\d+)?\.?\s*(.*)$/i.exec(seg[pi]);
+    rest = m ? m[1] : '';
+    d = findDistance(rest);
+    if (!d.text) { return {error: 'no distance found after the purse'}; }
+    if (d.yards === null) { warnings.push('distance "' + d.text + '" not understood, so quarter horse could only use the card marker'); }
+    win = rest.slice(d.end, d.end + 250);
+    cut = win.search(/\bFor\b/);
+    if (cut >= 0) { win = win.slice(0, cut); }
+    runners = parseRunners(seg.slice(pi + 1));
+    main = runners.filter(function (r) { return !r.ae; });
+    aes = runners.filter(function (r) { return r.ae; });
+    if (!main.length) { return {error: 'no runners found'}; }
+    race = {
+      num: num, post: post, type: cleanType(typeLine, track), distance: d.text, yards: d.yards,
+      surface: surfaceFrom(win),
+      qh: /\(\s*quarter horse\s*\)/i.test(typeLine) || (d.yards !== null && d.yards < QH_YARDS),
+      runners: main.length, coupled: findCoupled(main, seg.slice(pi + 1)),
+      ae: aes.map(function (r) { return {prog: r.prog, name: r.name}; }),
+      warnings: warnings
+    };
+    return {race: race};
+  }
+
+  function parseCard(text) {
+    var lines = String(text || '').split(/\r?\n/).map(function (s) { return s.replace(/\u00a0/g, ' ').trim(); });
+    var starts = [], date = null, track = '', i, j, m, res = {track: '', date: null, races: [], problems: [], found: 0};
+    for (i = 0; i < lines.length; i++) {
+      if (date === null && isoDate(lines[i])) {
+        date = isoDate(lines[i]);
+        res.dateText = lines[i];
+        for (j = i - 1; j >= 0; j--) { if (lines[j]) { track = lines[j]; break; } }
+      }
+      m = /^Race\s+(\d+)\s+POST\s+Time\s*[-\u2013\u2014:]?\s*(.*)$/i.exec(lines[i]);
+      if (m) { starts.push({at: i, num: parseInt(m[1], 10), post: m[2].trim()}); }
+    }
+    var segs = starts.map(function (s, k) {
+      return lines.slice(s.at + 1, k + 1 < starts.length ? starts[k + 1].at : lines.length);
+    });
+    if (!track) {
+      track = trackFromTitles(segs.map(titleOf));
+      res.trackDerived = !!track;
+    }
+    res.track = track; res.date = date; res.found = starts.length;
+    starts.forEach(function (s, k) {
+      var r = parseRace(s.num, s.post, segs[k], track);
+      if (r.error) { res.problems.push({num: s.num, text: r.error}); return; }
+      r.race.warnings.forEach(function (w) { res.problems.push({num: s.num, text: w, warning: true}); });
+      res.races.push(r.race);
+    });
+    return res;
+  }
+
+  return {parseCard: parseCard, wordsToYards: wordsToYards};
+})();
+// END PARSER
+
+(function () {
+  var src = document.getElementById('src'), out = document.getElementById('out');
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) { e.className = cls; }
+    if (text !== undefined) { e.textContent = text; }
+    return e;
+  }
+  function tag(text, cls) { return el('span', 'tag' + (cls ? ' ' + cls : ''), text); }
+  function surfaceCls(s) { return s === 'Turf' ? 'turf' : (s === 'Dirt' ? 'dirt' : ''); }
+  function aeText(r) { return r.ae.length ? r.ae.length + ': ' + r.ae.map(function (a) { return a.name; }).join(', ') : '\u2013'; }
+
+  function plain(res) {
+    var rows = [['Race', 'Post time', 'Race type', 'Distance', 'Surface', 'Quarter horse', 'Runners', 'Coupled', 'Also eligible']];
+    res.races.forEach(function (r) {
+      rows.push([r.num, r.post, r.type, r.distance, r.surface, r.qh ? 'QH' : '-', r.runners,
+        r.coupled.length ? r.coupled.join(' | ') : '-', r.ae.length ? r.ae.length + ': ' + r.ae.map(function (a) { return a.name; }).join(', ') : '-']);
+    });
+    rows.unshift([(res.track || 'Track name not in pasted text') + ' - ' + (res.dateText || 'date not in pasted text')]);
+    return rows.map(function (x) { return x.join('\t'); }).join('\n');
+  }
+
+  function copyText(text, btn) {
+    function done(ok) { btn.textContent = ok ? 'Copied' : 'Copy failed'; setTimeout(function () { btn.textContent = 'Copy results'; }, 2000); }
+    function fallback() {
+      var t = document.createElement('textarea'), ok = false;
+      t.value = text; document.body.appendChild(t); t.select();
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(t); done(ok);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    } else { fallback(); }
+  }
+
+  function render(res) {
+    var card, h, ul, t, hr, tb, tr, td, pills, hasAe, text, btn;
+    out.textContent = '';
+    if (!res.found) {
+      card = el('div', 'card bad');
+      card.appendChild(el('b', '', 'That doesn\u2019t look like an Equibase card; copy the whole page with Ctrl+A, Ctrl+C'));
+      out.appendChild(card);
+      return;
+    }
+    card = el('div', 'card');
+    h = el('h2', '', (res.track || 'Track name not in pasted text') + ' \u00b7 ' + (res.dateText || 'date not in pasted text'));
+    card.appendChild(h);
+    if (res.trackDerived) { card.appendChild(el('p', 'small', 'Track name taken from the race titles because the pasted text has no header.')); }
+    pills = el('div', 'pills');
+    [['Races', res.races.length],
+     ['Turf', res.races.filter(function (r) { return r.surface === 'Turf'; }).length],
+     ['Dirt', res.races.filter(function (r) { return r.surface === 'Dirt'; }).length],
+     ['Quarter horse', res.races.filter(function (r) { return r.qh; }).length],
+     ['With coupled entries', res.races.filter(function (r) { return r.coupled.length; }).length],
+     ['With also-eligibles', res.races.filter(function (r) { return r.ae.length; }).length]
+    ].forEach(function (p) {
+      var s = el('span', 'pill'); s.appendChild(el('b', '', String(p[1]))); s.appendChild(document.createTextNode(p[0])); pills.appendChild(s);
+    });
+    card.appendChild(pills);
+
+    if (res.problems.length) {
+      ul = el('ul', 'quick');
+      res.problems.forEach(function (p) { ul.appendChild(el('li', '', 'Race ' + p.num + ': ' + p.text + (p.warning ? '' : ' (race not shown)'))); });
+      t = el('div', 'card bad'); t.appendChild(el('b', '', 'Problems reading this card')); t.appendChild(ul);
+      out.appendChild(t);
+    }
+
+    if (res.races.length) {
+      t = el('table');
+      var cg = el('colgroup');
+      ['6%', '10%', '17%', '15%', '8%', '9%', '8%', '15%', '12%'].forEach(function (w) { var c = el('col'); c.style.width = w; cg.appendChild(c); });
+      t.appendChild(cg);
+      hr = el('tr');
+      ['Race', 'Post time', 'Race type', 'Distance', 'Surface', 'Quarter horse', 'Runners', 'Coupled', 'Also eligible'].forEach(function (c) { hr.appendChild(el('th', '', c)); });
+      var th = el('thead'); th.appendChild(hr); t.appendChild(th);
+      tb = el('tbody');
+      res.races.forEach(function (r) {
+        tr = el('tr');
+        tr.appendChild(el('td', '', String(r.num)));
+        tr.appendChild(el('td', '', r.post || '\u2013'));
+        tr.appendChild(el('td', '', r.type || '\u2013'));
+        tr.appendChild(el('td', '', r.distance));
+        td = el('td'); td.appendChild(tag(r.surface, surfaceCls(r.surface))); tr.appendChild(td);
+        td = el('td'); if (r.qh) { td.appendChild(tag('QH', 'qh')); } else { td.textContent = '\u2013'; } tr.appendChild(td);
+        tr.appendChild(el('td', '', String(r.runners)));
+        tr.appendChild(el('td', '', r.coupled.length ? r.coupled.join('; ') : '\u2013'));
+        tr.appendChild(el('td', '', aeText(r)));
+        tb.appendChild(tr);
+      });
+      t.appendChild(tb);
+      card.appendChild(t);
+      text = plain(res);
+      btn = el('button', '', 'Copy results'); btn.type = 'button';
+      btn.addEventListener('click', function () { copyText(text, btn); });
+      card.appendChild(btn);
+    }
+    out.appendChild(card);
+
+    hasAe = res.races.filter(function (r) { return r.ae.length; });
+    card = el('div', 'card');
+    card.appendChild(el('h2', '', 'Also-eligibles'));
+    if (hasAe.length) {
+      hasAe.forEach(function (r) {
+        card.appendChild(el('p', '', 'Race ' + r.num));
+        ul = el('ul', 'quick');
+        r.ae.forEach(function (a) { ul.appendChild(el('li', '', a.prog + ' ' + a.name)); });
+        card.appendChild(ul);
+      });
+    } else { card.appendChild(el('p', '', 'None on this card.')); }
+    out.appendChild(card);
+
+    card = el('div', 'card note');
+    card.appendChild(el('b', '', 'Data notes: '));
+    card.appendChild(document.createTextNode('Coupled: from the card\u2019s \u201cCoupled Entries\u201d line and letter-suffixed program numbers (1A). Rarer formats such as a mutuel field \u201c1X\u201d have not been seen. A dash means none found.'));
+    out.appendChild(card);
+  }
+
+  document.getElementById('go').addEventListener('click', function () { render(EQ.parseCard(src.value)); });
+  document.getElementById('clear').addEventListener('click', function () { src.value = ''; out.textContent = ''; src.focus(); });
+})();
+</script>
+</body>
+</html>
